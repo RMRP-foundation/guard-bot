@@ -5,6 +5,8 @@ from typing import Callable
 
 import discord
 
+from core import config
+from core.constants import DivisionId
 from core.exceptions import ServiceError
 from database import divisions
 from database.counters import get_next_id
@@ -185,3 +187,43 @@ class CallsignService:
             view=indicator_view(f"{label} {interaction.user.display_name}", emoji=emoji),
             message=msg,
         )
+
+    @staticmethod
+    def _get_badge_division(user_db: User, channel_id: int | None) -> str:
+        if user_db.division in (DivisionId.OMON, DivisionId.SOBR):
+            if div := divisions.get_division(user_db.division):
+                return div.abbreviation
+
+        if channel_id == config.CHANNELS.get("callsign_omon"):
+            return "ОМОН"
+        if channel_id == config.CHANNELS.get("callsign_sobr"):
+            return "СОБР"
+
+        raise ServiceError("❌ Не удалось определить подразделение для жетона.")
+
+    @classmethod
+    async def get_badge_text(cls, user_db: User, channel_id: int | None) -> str:
+        approved = await (
+            CallsignRequest.find(
+                CallsignRequest.user_id == user_db.discord_id,
+                CallsignRequest.status == RequestStatus.APPROVED,
+            )
+            .sort("-id")
+            .first_or_none()
+        )
+        if not approved:
+            pending = await CallsignRequest.find_one(
+                CallsignRequest.user_id == user_db.discord_id,
+                CallsignRequest.status == RequestStatus.PENDING,
+            )
+            if pending:
+                raise ServiceError(f"⏳ Ваша заявка #{pending.id} ещё на рассмотрении.")
+            raise ServiceError("❌ У вас нет одобренного позывного. Сначала подайте заявление.")
+
+        parts = approved.callsign.split(maxsplit=1)
+        if len(parts) != 2:
+            raise ServiceError("❌ Некорректный формат позывного. Подайте заявление заново.")
+
+        word, number_part = parts
+        division_abbr = cls._get_badge_division(user_db, channel_id)
+        return f'/do На бронежилете закреплён жетон "Жетон МВД | "{word}" | "{division_abbr}" | {number_part}"'

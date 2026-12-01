@@ -256,7 +256,7 @@ class SupplyService:
         Raises:
             ServiceError: Если заявка не найдена/уже обработана.
         """
-        req = await require_request(SupplyRequest, request_id)
+        await require_request(SupplyRequest, request_id)
         cls._validate_reviewer_permissions(officer)
 
         request = await atomic_transition(

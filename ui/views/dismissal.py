@@ -125,7 +125,7 @@ class DismissalManagementButton(
                 message=interaction.message,
                 content=build_mentions([result.request.user_id, interaction.user.id]),
                 embed=result.embed,
-                view=result.view,
+                view=None,
             )
             await safe_respond(interaction, result.message)
 

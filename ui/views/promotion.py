@@ -53,7 +53,7 @@ class PromotionManagementButton(
         PromotionService.validate_can_review(officer, div, req)
 
         async def on_submit(modal_inter: discord.Interaction, reason: str):
-            await modal_inter.response.defer(ephemeral=True)
+            await modal_inter.response.defer()
             try:
                 result = await PromotionService.reject_promotion(
                     interaction=modal_inter, request_id=self.report_id, reviewer=officer,

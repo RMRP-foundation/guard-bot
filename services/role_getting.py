@@ -161,22 +161,14 @@ class RoleService:
         await cls.publish_request(interaction=interaction, request=request, view=view_factory(request.id), mention_content=None)
 
     @classmethod
-    async def _handle_military_role_approval(cls, interaction: discord.Interaction, request: RoleRequest) -> None:
-        """Оформляет принятие на службу в ряды ФСВНГ."""
+    async def _handle_military_role_approval(cls, interaction: discord.Interaction, request: RoleRequest,
+                                             user: User) -> None:
+        """Оформляет принятие на службу в ряды ВС РФ или КМБ."""
         if not request.data:
             return
 
-        user = await User.get_by_discord_id(request.user) or User(discord_id=request.user)
-
-        if user and user.blacklist:
-            ends_at_str = discord.utils.format_dt(user.blacklist.ends_at, 'd') if user.blacklist.ends_at else "Бессрочно"
-            raise ServiceError(
-                "### Вы не можете одобрить данное заявление на роль, так как на автора наложен черный список.\n"
-                f"Дата окончания: {ends_at_str}."
-            )
-
         user.rank = 0
-        user.division = DivisionId.AVNG # refactor
+        user.division = DivisionId.VA if request.role_type == RoleType.ARMY else DivisionId.KMB
         set_name_if_changed(user, request.data.full_name)
         user.static = request.data.static_id
         user.invited_at = discord.utils.utcnow()
@@ -187,27 +179,41 @@ class RoleService:
         if target_member:
             role_name = config.ROLE_DISPLAY_NAMES.get(request.role_type, "военнослужащего")
             await MemberService.sync_member_discord(
-                member=target_member, user_db=user, reason=f"Одобрено получение роли {role_name} by {interaction.user.id}",
+                member=target_member, user_db=user,
+                reason=f"Одобрено получение роли {role_name} by {interaction.user.id}",
             )
 
         await audit_logger.log_action(action=AuditAction.INVITED, initiator=interaction.user, target=user.discord_id)
 
     @classmethod
     async def approve_role(cls, interaction: discord.Interaction, request_id: int, officer: User) -> RoleActionResult:
-        """Одобряет заявку на роль: зачисляет в ФСВНГ либо выдаёт внешнюю роль.
+        """Одобряет заявку на роль: зачисляет в армию/КМБ либо выдаёт внешнюю роль.
 
         Raises:
-            ServiceError: Если заявка не найдена/уже обработана, либо нарушены права доступа.
+            ServiceError: Если заявка не найдена/уже обработана, нарушены права доступа, либо на кандидата наложен ЧС.
         """
         req = await require_request(RoleRequest, request_id)
+
         cls._validate_reviewer_permissions(officer, req.role_type, req.user)
+
+        user = await User.get_by_discord_id(req.user) or User(discord_id=req.user)
+        if req.role_type in (RoleType.ARMY, RoleType.KMB) and user.blacklist:
+            ends_at_str = discord.utils.format_dt(user.blacklist.ends_at,
+                                                  'd') if user.blacklist.ends_at else "Бессрочно"
+            raise ServiceError(
+                "### Вы не можете одобрить данное заявление на роль, так как на автора наложен черный список.\n"
+                f"Дата окончания: {ends_at_str}."
+            )
 
         request = await atomic_transition(
             RoleRequest, request_id, RequestStatus.PENDING, RequestStatus.APPROVED,
             extra_fields={"reviewer_id": interaction.user.id, "sent_at": discord.utils.utcnow()},
         )
 
-        await cls._handle_military_role_approval(interaction, request)
+        if request.role_type in (RoleType.ARMY, RoleType.KMB):
+            await cls._handle_military_role_approval(interaction, request, user)
+        else:
+            await cls._handle_external_role_approval(interaction, request)
 
         role_label = config.ROLE_DISPLAY_NAMES.get(request.role_type, "Роль")
         await notify_role_approved(interaction.client, request.user, role_label)

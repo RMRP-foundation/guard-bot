@@ -11,7 +11,7 @@ from core.constants import RANKS, DivisionId, RoleType
 from core.exceptions import ServiceError
 from database import divisions
 from database.counters import get_next_id
-from database.models import ExtendedRoleData, RoleData, RoleRequest, User
+from database.models import RoleData, RoleRequest, User
 from database.status import RequestStatus
 from services.audit import AuditAction, audit_logger
 from services.member import MemberService
@@ -120,12 +120,12 @@ class RoleService:
 
     @staticmethod
     async def create_request(
-        user_id: int, role_type: RoleType, data: RoleData | None = None, extended_data: ExtendedRoleData | None = None,
+        user_id: int, role_type: RoleType, data: RoleData | None = None,
     ) -> RoleRequest:
         """Создаёт и сохраняет запрос на роль в базе данных."""
         new_id = await get_next_id("role_requests")
         request = RoleRequest(
-            id=new_id, user=user_id, role_type=role_type, data=data, extended_data=extended_data, status=RequestStatus.PENDING,
+            id=new_id, user=user_id, role_type=role_type, data=data, status=RequestStatus.PENDING,
         )
         await request.create()
         return request
@@ -148,7 +148,7 @@ class RoleService:
     @classmethod
     async def submit_role(
         cls, interaction: discord.Interaction, role_type: RoleType, view_factory: Callable[[int], discord.ui.View],
-        data: RoleData | None = None, extended_data: ExtendedRoleData | None = None,
+        data: RoleData | None = None,
     ) -> None:
         """Оформляет и публикует заявку на роль от лица кандидата.
 
@@ -157,18 +157,18 @@ class RoleService:
         """
         await cls.validate_can_apply(interaction.user.id, interaction.channel, check_blacklist=True)
 
-        request = await cls.create_request(user_id=interaction.user.id, role_type=role_type, data=data, extended_data=extended_data)
+        request = await cls.create_request(user_id=interaction.user.id, role_type=role_type, data=data)
         await cls.publish_request(interaction=interaction, request=request, view=view_factory(request.id), mention_content=None)
 
     @classmethod
     async def _handle_military_role_approval(cls, interaction: discord.Interaction, request: RoleRequest,
                                              user: User) -> None:
-        """Оформляет принятие на службу в ряды ВС РФ или КМБ."""
+        """Оформляет принятие на службу в подразделение АВНГ."""
         if not request.data:
             return
 
         user.rank = 0
-        user.division = DivisionId.VA if request.role_type == RoleType.ARMY else DivisionId.KMB
+        user.division = DivisionId.AVNG
         set_name_if_changed(user, request.data.full_name)
         user.static = request.data.static_id
         user.invited_at = discord.utils.utcnow()
@@ -177,7 +177,7 @@ class RoleService:
 
         target_member = await interaction.client.getch_member(request.user)
         if target_member:
-            role_name = config.ROLE_DISPLAY_NAMES.get(request.role_type, "военнослужащего")
+            role_name = config.ROLE_DISPLAY_NAMES.get(request.role_type, "сотрудника")
             await MemberService.sync_member_discord(
                 member=target_member, user_db=user,
                 reason=f"Одобрено получение роли {role_name} by {interaction.user.id}",
@@ -187,7 +187,7 @@ class RoleService:
 
     @classmethod
     async def approve_role(cls, interaction: discord.Interaction, request_id: int, officer: User) -> RoleActionResult:
-        """Одобряет заявку на роль: зачисляет в армию/КМБ либо выдаёт внешнюю роль.
+        """Одобряет заявку на роль: проверяет ЧС, зачисляет на службу и выдаёт роли.
 
         Raises:
             ServiceError: Если заявка не найдена/уже обработана, нарушены права доступа, либо на кандидата наложен ЧС.
@@ -197,9 +197,8 @@ class RoleService:
         cls._validate_reviewer_permissions(officer, req.role_type, req.user)
 
         user = await User.get_by_discord_id(req.user) or User(discord_id=req.user)
-        if req.role_type in (RoleType.ARMY, RoleType.KMB) and user.blacklist:
-            ends_at_str = discord.utils.format_dt(user.blacklist.ends_at,
-                                                  'd') if user.blacklist.ends_at else "Бессрочно"
+        if user.blacklist:
+            ends_at_str = discord.utils.format_dt(user.blacklist.ends_at, 'd') if user.blacklist.ends_at else "Бессрочно"
             raise ServiceError(
                 "### Вы не можете одобрить данное заявление на роль, так как на автора наложен черный список.\n"
                 f"Дата окончания: {ends_at_str}."
@@ -210,10 +209,7 @@ class RoleService:
             extra_fields={"reviewer_id": interaction.user.id, "sent_at": discord.utils.utcnow()},
         )
 
-        if request.role_type in (RoleType.ARMY, RoleType.KMB):
-            await cls._handle_military_role_approval(interaction, request, user)
-        else:
-            await cls._handle_external_role_approval(interaction, request)
+        await cls._handle_military_role_approval(interaction, request, user)
 
         role_label = config.ROLE_DISPLAY_NAMES.get(request.role_type, "Роль")
         await notify_role_approved(interaction.client, request.user, role_label)

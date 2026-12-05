@@ -98,6 +98,7 @@ class AdminPanel(discord.ui.LayoutView):
             ("📌 Интерфейсы каналов", "Пересоздание закреплённых сообщений подачи заявок", self.on_interfaces),
             ("👤 Досье бойца", "Профиль и последние заявки по Discord ID или статику", self.on_dossier_open),
             ("🗄️ База данных", "Просмотр, правка и удаление записей любых таблиц", self.on_tables),
+            ("📦 Нормы склада", "Нормы выдачи по подразделениям и званиям (/supply_norms)", self.on_supply_norms),
         )
         for title, description, callback in entries:
             section = discord.ui.Section(accessory=_button("Открыть", None, callback, discord.ButtonStyle.primary))
@@ -301,6 +302,10 @@ class AdminPanel(discord.ui.LayoutView):
 
     async def on_dossier_open(self, interaction: discord.Interaction):
         await interaction.response.send_modal(DossierModal(self))
+
+    async def on_supply_norms(self, interaction: discord.Interaction):
+        from ui.views.supply_norms import SupplyNormsPanel
+        await interaction.response.send_message(view=SupplyNormsPanel(), ephemeral=True)
 
     async def _after_record(self, interaction: discord.Interaction, status: str | None = None) -> None:
         """Выход из карточки записи: в досье, если пришли из него, иначе к таблицам. interaction уже deferred."""

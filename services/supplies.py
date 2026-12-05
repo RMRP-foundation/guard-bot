@@ -13,6 +13,7 @@ from database.connection import Session
 from database.counters import get_next_id
 from database.models import SupplyRequest, User
 from database.status import RequestStatus
+from services import supply_norms
 from ui.embeds.supplies import supplies_embed
 from ui.embeds.supplies_audit import supply_issuance_embed
 from utils.helpers import safe_edit_message, safe_publish_request, build_mentions, require_request
@@ -35,11 +36,15 @@ class SupplyActionResult:
 class SupplyService:
 
     @staticmethod
-    def validate_limits(items: dict[str, int]) -> None:
-        """Проверяет поштучные и категориальные лимиты заказа.
+    def validate_limits(items: dict[str, int], requester: User | None) -> None:
+        """Проверяет общие лимиты заказа и норму заявителя (подразделение + звание).
+
+        Args:
+            items: Корзина заявки.
+            requester: Автор заявки (не проверяющий офицер) — по нему выбирается норма.
 
         Raises:
-            ServiceError: Если корзина пуста либо какой-то лимит превышен.
+            ServiceError: Если корзина пуста, общий лимит или норма превышены, либо склад подразделению не выдаётся.
         """
         if not items:
             raise ServiceError("❌ Корзина пуста! Выберите хотя бы один предмет.")
@@ -76,6 +81,8 @@ class SupplyService:
         if cat_counts["Медикаменты"] > med_limit:
             raise ServiceError(f"❌ Лимит на Медикаменты (всего): максимум {med_limit} шт.")
 
+        supply_norms.validate_for_user(items, requester)
+
     @staticmethod
     def _check_supply_cooldown(last_supply_at: datetime.datetime | None, subject: str = "У вас") -> None:
         """Проверяет, не действует ли ещё кулдаун после последнего получения склада.
@@ -103,6 +110,8 @@ class SupplyService:
         min_rank = RankIndex.SERGEANT
         if (user_db.rank or 0) < min_rank:
             raise ServiceError(f"❌ Доступно со звания {RANKS[min_rank]}.")
+
+        supply_norms.ensure_division_open(user_db)
 
         if has_penalty_roles(member):
             raise ServiceError("❌ Вы не можете создавать заявки на склад, пока у вас есть активные дисциплинарные взыскания.")
@@ -154,7 +163,7 @@ class SupplyService:
         Raises:
             ServiceError: Если лимиты нарушены, действует кулдаун, либо заявка уже отправлена.
         """
-        cls.validate_limits(items)
+        cls.validate_limits(items, user_db)
         cls._check_supply_cooldown(user_db.last_supply_at)
 
         request = await atomic_transition(
@@ -172,15 +181,14 @@ class SupplyService:
         Raises:
             ServiceError: Если лимиты нарушены либо заявку уже обработал другой офицер.
         """
-        cls.validate_limits(items)
+        target_user = await User.get_by_discord_id(request.user_id)
+        cls.validate_limits(items, target_user)
 
         fresh = await atomic_transition(
             SupplyRequest, request.id, RequestStatus.PENDING, RequestStatus.PENDING,
             extra_fields={"items": items},
             error_message="❌ Заявка уже обработана другим офицером.",
         )
-
-        target_user = await User.get_by_discord_id(fresh.user_id)
 
         if fresh.message_id:
             channel = interaction.client.get_channel(config.CHANNELS["storage_requests"])
@@ -203,6 +211,8 @@ class SupplyService:
             raise ServiceError("❌ Заявитель не найден в базе данных.")
 
         cls._check_supply_cooldown(target_user.last_supply_at, subject="У пользователя")
+        # Звание/подразделение могли смениться, пока заявка ждала рассмотрения
+        cls.validate_limits(req.items, target_user)
 
         now = discord.utils.utcnow()
 
